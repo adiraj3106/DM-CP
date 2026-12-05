@@ -26,6 +26,8 @@ import logging
 import queue
 import threading
 import time
+import zipfile
+import shutil
 import numpy as np
 from pathlib import Path
 from typing import List
@@ -269,9 +271,122 @@ async def _read_csv_upload(upload: UploadFile, label: str) -> pd.DataFrame:
     if len(content) > 25 * 1024 * 1024:
         raise HTTPException(status_code=413, detail=f"{label} exceeds the 25 MB limit")
     try:
-        return pd.read_csv(io.BytesIO(content))
+        # Keep IDs as strings so values like 000123 remain stable across files.
+        return pd.read_csv(io.BytesIO(content), dtype=str)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Could not parse {label}: {exc}") from exc
+
+
+async def _read_optional_csv(upload: UploadFile | None, label: str) -> pd.DataFrame | None:
+    if upload is None or not upload.filename:
+        return None
+    return await _read_csv_upload(upload, label)
+
+
+def _validate_reports(reports: pd.DataFrame | None, claims: pd.DataFrame) -> None:
+    if reports is None:
+        return
+    required = {"claim_id", "report_text"}
+    missing = required.difference(reports.columns)
+    if missing:
+        raise ValueError(f"reports.csv is missing columns: {', '.join(sorted(missing))}")
+    if reports.empty:
+        raise ValueError("reports.csv has no data rows")
+    if reports.claim_id.isna().any() or reports.claim_id.astype(str).str.strip().eq("").any():
+        raise ValueError("reports.csv contains a blank claim_id")
+    if reports.claim_id.astype(str).duplicated().any():
+        raise ValueError("reports.csv must contain at most one report per claim_id")
+    text = reports.report_text.fillna("").astype(str).str.strip()
+    if text.eq("").any():
+        raise ValueError("reports.csv report_text values cannot be blank")
+    if text.str.len().gt(20_000).any():
+        raise ValueError("reports.csv report_text values cannot exceed 20,000 characters")
+    unknown = set(reports.claim_id.astype(str)).difference(set(claims.claim_id.astype(str)))
+    if unknown:
+        raise ValueError(f"reports.csv references unknown claim_id values: {', '.join(sorted(unknown)[:5])}")
+    reports["report_text"] = text
+
+
+async def _save_image_archive(upload: UploadFile | None, dataset_dir: Path,
+                              claims: pd.DataFrame) -> int:
+    """Validate and extract a claim-image bundle without trusting archive paths.
+
+    Expected ZIP layout: manifest.csv (claim_id,image_path) plus image files.
+    Kept limits are deliberately stricter than the request-body ceiling.
+    """
+    if upload is None or not upload.filename:
+        return 0
+    if not upload.filename.lower().endswith(".zip"):
+        raise HTTPException(status_code=415, detail="claim_images.zip must be a ZIP archive")
+    archive_bytes = await upload.read(100 * 1024 * 1024 + 1)
+    if len(archive_bytes) > 100 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="claim_images.zip exceeds the 100 MB limit")
+    images_dir = dataset_dir / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+            entries = [entry for entry in archive.infolist() if not entry.is_dir()]
+            if len(entries) > 5002:
+                raise ValueError("image archive can contain at most 5,000 images plus the manifest")
+            if sum(entry.file_size for entry in entries) > 250 * 1024 * 1024:
+                raise ValueError("uncompressed image archive exceeds the 250 MB limit")
+            normalized = {}
+            for entry in entries:
+                path = Path(entry.filename.replace("\\", "/"))
+                if path.is_absolute() or ".." in path.parts or not path.parts:
+                    raise ValueError("image archive contains an unsafe file path")
+                if entry.file_size > 15 * 1024 * 1024:
+                    raise ValueError(f"{entry.filename} exceeds the 15 MB per-image limit")
+                if entry.filename.lower() == "manifest.csv":
+                    normalized["manifest.csv"] = entry
+                elif path.suffix.lower() in {".jpg", ".jpeg", ".png"}:
+                    normalized["/".join(path.parts)] = entry
+            manifest_entry = normalized.get("manifest.csv")
+            if manifest_entry is None:
+                raise ValueError("claim_images.zip must include a root manifest.csv with claim_id,image_path columns")
+            manifest = pd.read_csv(io.BytesIO(archive.read(manifest_entry)), dtype=str)
+            required = {"claim_id", "image_path"}
+            missing = required.difference(manifest.columns)
+            if missing:
+                raise ValueError(f"image manifest is missing columns: {', '.join(sorted(missing))}")
+            if manifest.empty or manifest.claim_id.isna().any() or manifest.image_path.isna().any():
+                raise ValueError("image manifest must have non-empty claim_id and image_path rows")
+            if manifest.claim_id.astype(str).duplicated().any():
+                raise ValueError("image manifest must contain at most one image per claim_id")
+            if manifest.image_path.astype(str).duplicated().any():
+                raise ValueError("image manifest cannot reuse the same image for multiple claims")
+            known_claims = set(claims.claim_id.astype(str))
+            unknown_claims = set(manifest.claim_id.astype(str)).difference(known_claims)
+            if unknown_claims:
+                raise ValueError(f"image manifest references unknown claim_id values: {', '.join(sorted(unknown_claims)[:5])}")
+            image_rows = []
+            for row in manifest.itertuples(index=False):
+                rel = Path(str(row.image_path).replace("\\", "/"))
+                if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+                    raise ValueError(f"Unsafe image_path in manifest: {row.image_path}")
+                key = "/".join(rel.parts)
+                entry = normalized.get(key)
+                if entry is None or key == "manifest.csv":
+                    raise ValueError(f"Image listed for claim {row.claim_id} is missing from the archive: {row.image_path}")
+                target = images_dir.joinpath(*rel.parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(entry) as source, target.open("wb") as destination:
+                    shutil.copyfileobj(source, destination)
+                try:
+                    from PIL import Image
+                    with Image.open(target) as image:
+                        image.verify()
+                except Exception as exc:
+                    raise ValueError(f"Image for claim {row.claim_id} is not a valid JPG or PNG file") from exc
+                image_rows.append({
+                    "claim_id": str(row.claim_id),
+                    "image_path": (Path("images") / rel).as_posix(),
+                })
+            pd.DataFrame(image_rows).to_csv(dataset_dir / "image_manifest.csv", index=False)
+            return len(image_rows)
+    except (zipfile.BadZipFile, pd.errors.EmptyDataError, pd.errors.ParserError,
+            UnicodeDecodeError, RuntimeError, OSError) as exc:
+        raise ValueError(f"Could not read claim_images.zip: {exc}") from exc
 
 
 @app.get("/dataset/status", tags=["Dataset"])
@@ -288,16 +403,20 @@ async def analyze_uploaded_dataset(
     farmers_file: UploadFile = File(...),
     assessors_file: UploadFile = File(...),
     weather_zones_file: UploadFile = File(...),
+    reports_file: UploadFile | None = File(default=None),
+    claim_images_file: UploadFile | None = File(default=None),
 ):
-    """Validate a four-file dataset, train/evaluate GraphSAGE, derive proofs, activate it."""
+    """Validate core CSVs and optional claim reports/photos, run analysis, and activate it."""
     global ACTIVE_DATASET
-    log_dataset_progress("CSV analysis request received; reading the four dataset files.")
+    log_dataset_progress("Analysis request received; reading core CSVs and optional NLP/CV inputs.")
     claims = await _read_csv_upload(claims_file, "claims.csv")
     farmers = await _read_csv_upload(farmers_file, "farmers.csv")
     assessors = await _read_csv_upload(assessors_file, "assessors.csv")
     zones = await _read_csv_upload(weather_zones_file, "weather_zones.csv")
+    reports = await _read_optional_csv(reports_file, "reports.csv")
     try:
         _validate_dataset_frames(claims, farmers, assessors, zones)
+        _validate_reports(reports, claims)
     except ValueError as exc:
         logger.warning("CSV analysis rejected during validation: %s", exc)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -315,6 +434,20 @@ async def analyze_uploaded_dataset(
         ("assessors.csv", assessors), ("weather_zones.csv", zones),
     ]:
         frame.to_csv(dataset_dir / filename, index=False)
+    if reports is not None:
+        reports[["claim_id", "report_text"]].to_csv(dataset_dir / "reports.csv", index=False)
+    try:
+        image_count = await _save_image_archive(claim_images_file, dataset_dir, claims)
+    except ValueError as exc:
+        shutil.rmtree(dataset_dir, ignore_errors=True)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except HTTPException:
+        shutil.rmtree(dataset_dir, ignore_errors=True)
+        raise
+    log_dataset_progress(
+        f"Optional modalities validated: reports={len(reports) if reports is not None else 0}, "
+        f"claim images={image_count}."
+    )
 
     def run_pipeline():
         command = [sys.executable, "-u", str(PIPELINE_SCRIPT), str(dataset_dir)]
@@ -383,6 +516,14 @@ async def analyze_uploaded_dataset(
         f"[dataset {dataset_id}] Pipeline complete: test F1 {metrics['test']['f1']:.3f}, "
         f"test AUC {metrics['test']['auc']:.3f}. Activating portfolio."
     )
+    modality_status = metrics.get("multimodal", {})
+    if modality_status:
+        log_dataset_progress(
+            f"[dataset {dataset_id}] Multimodal status: "
+            f"NLP={modality_status.get('branches', {}).get('nlp', {}).get('status', 'unavailable')}, "
+            f"CV={modality_status.get('branches', {}).get('cv', {}).get('status', 'unavailable')}, "
+            f"fusion={modality_status.get('fusion', {}).get('status', 'not_run')}."
+        )
     try:
         activate_dataset(str(dataset_dir))
     except Exception as exc:
@@ -431,6 +572,9 @@ def list_claims() -> List[ClaimSummary]:
                 claimed_payout_amount=raw["claimed_payout_amount"],
                 claim_date=raw["claim_date"],
                 risk_score=risk_score,
+                gnn_risk_score=raw.get("gnn_risk_score"),
+                nlp_risk_score=raw.get("nlp_risk_score"),
+                cv_risk_score=raw.get("cv_risk_score"),
                 triage_tier=triage_tier,
                 policy_number=raw["policy_number"],
                 farmer_id=raw["farmer_id"],
@@ -477,6 +621,9 @@ def get_claim_detail(claim_id: str) -> ClaimDetail:
         claimed_payout_amount=raw["claimed_payout_amount"],
         claim_date=raw["claim_date"],
         risk_score=risk_score,
+        gnn_risk_score=raw.get("gnn_risk_score"),
+        nlp_risk_score=raw.get("nlp_risk_score"),
+        cv_risk_score=raw.get("cv_risk_score"),
         triage_tier=triage_tier,
         explainability=explainability,
         proof_trace=raw.get("proof_trace", []),

@@ -86,7 +86,7 @@ export function ClaimDetailView() {
     );
   }
 
-  const { metadata, riskScore, anomalies, investigatorNotes, isPinned, lastAnalyzedAt, proofTrace = [], rulesFired = [] } = selectedClaim;
+  const { metadata, riskScore, anomalies, modelScores, investigatorNotes, isPinned, lastAnalyzedAt, proofTrace = [], rulesFired = [] } = selectedClaim;
 
   // Extract GNN anomaly finding
   const gnnAnomaly = anomalies?.find((a: any) => a.pillar === 'gnn');
@@ -263,6 +263,18 @@ export function ClaimDetailView() {
 
         </div>
 
+        {modelScores && (
+          <section className="rounded-xl border border-app-line bg-app-panel p-4">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-app-muted">Model evidence scores</h3>
+            <div className="mt-3 grid grid-cols-3 gap-3">
+              <ModelScore label="GraphSAGE" score={modelScores.gnn} />
+              <ModelScore label="NLP report" score={modelScores.nlp} />
+              <ModelScore label="CV image" score={modelScores.cv} />
+            </div>
+            <p className="mt-3 text-[10px] text-app-subtle">A missing report or image is shown as unavailable and is not treated as a zero-risk signal.</p>
+          </section>
+        )}
+
         {/* ── EXPLAINABILITY & SYMBOLIC LOGICAL PROOF ───────────────────────── */}
         <div className="space-y-6">
           <div className="flex items-center justify-between border-b border-app-line pb-2">
@@ -271,7 +283,7 @@ export function ClaimDetailView() {
               <span>Deductive & Topological Explainability</span>
             </h3>
             <span className="text-xs text-app-subtle font-mono">
-              Graph risk score • Classical Symbolic Inference (9 Laws)
+              Combined model score • Classical Symbolic Inference (9 Laws)
             </span>
           </div>
 
@@ -483,6 +495,15 @@ export function ClaimDetailView() {
         </div>
 
       </div>
+    </div>
+  );
+}
+
+function ModelScore({ label, score }: { label: string; score: number | null }) {
+  return (
+    <div className="rounded-lg bg-app-canvas p-3">
+      <p className="text-[10px] uppercase tracking-wide text-app-subtle">{label}</p>
+      <p className="mt-1 font-mono text-base font-semibold text-app-ink">{score === null ? 'Unavailable' : `${score.toFixed(1)} / 100`}</p>
     </div>
   );
 }

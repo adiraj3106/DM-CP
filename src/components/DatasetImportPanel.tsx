@@ -10,6 +10,10 @@ type DatasetMetrics = {
   selected_epoch: number;
   test: { claims: number; f1: number; auc: number; precision: number; recall: number };
   baseline?: { model: string; f1: number; auc: number; precision: number; recall: number };
+  multimodal?: {
+    branches: Record<string, { status: string; test?: { claims: number; f1: number; auc: number | null } | null; reason?: string }>;
+    fusion: { status: string; test?: { claims: number; f1: number; auc: number | null }; reason?: string };
+  };
 };
 
 type AnalyzeResult = {
@@ -25,18 +29,26 @@ type DatasetFiles = {
   farmers_file: File | null;
   assessors_file: File | null;
   weather_zones_file: File | null;
+  reports_file: File | null;
+  claim_images_file: File | null;
 };
 
-const FILE_FIELDS: { key: keyof DatasetFiles; title: string; hint: string }[] = [
-  { key: 'claims_file', title: 'Claims', hint: 'Claim records and synthetic is_fraud labels' },
-  { key: 'farmers_file', title: 'Farmers', hint: 'Producer IDs, names, district, and land area' },
-  { key: 'assessors_file', title: 'Assessors', hint: 'Assessor IDs, names, and years of service' },
-  { key: 'weather_zones_file', title: 'Weather zones', hint: 'Zone IDs, event type, and severity index' },
-];
+const REQUIRED_FILE_FIELDS = [
+  { key: 'claims_file', title: 'Claims', hint: 'Claim records and synthetic is_fraud labels', accept: '.csv,text/csv', extension: '.csv', maxBytes: 25 * 1024 * 1024 },
+  { key: 'farmers_file', title: 'Farmers', hint: 'Producer IDs, names, district, and land area', accept: '.csv,text/csv', extension: '.csv', maxBytes: 25 * 1024 * 1024 },
+  { key: 'assessors_file', title: 'Assessors', hint: 'Assessor IDs, names, and years of service', accept: '.csv,text/csv', extension: '.csv', maxBytes: 25 * 1024 * 1024 },
+  { key: 'weather_zones_file', title: 'Weather zones', hint: 'Zone IDs, event type, and severity index', accept: '.csv,text/csv', extension: '.csv', maxBytes: 25 * 1024 * 1024 },
+] as const;
+const OPTIONAL_FILE_FIELDS = [
+  { key: 'reports_file', title: 'Claim reports (optional)', hint: 'CSV columns: claim_id, report_text. Max 25 MB.', accept: '.csv,text/csv', extension: '.csv', maxBytes: 25 * 1024 * 1024 },
+  { key: 'claim_images_file', title: 'Claim images (optional)', hint: 'ZIP with manifest.csv (claim_id,image_path) and JPG/PNG files. Max 100 MB.', accept: '.zip,application/zip', extension: '.zip', maxBytes: 100 * 1024 * 1024 },
+] as const;
+const FILE_FIELDS = [...REQUIRED_FILE_FIELDS, ...OPTIONAL_FILE_FIELDS];
 
 export function DatasetImportPanel({ onOpenDashboard }: { onOpenDashboard: () => void }) {
   const [files, setFiles] = useState<DatasetFiles>({
     claims_file: null, farmers_file: null, assessors_file: null, weather_zones_file: null,
+    reports_file: null, claim_images_file: null,
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -48,24 +60,25 @@ export function DatasetImportPanel({ onOpenDashboard }: { onOpenDashboard: () =>
     setError('');
     setResult(null);
     if (!file) return;
-    if (!file.name.toLowerCase().endsWith('.csv')) {
-      setError(`${file.name} is not a CSV file.`);
+    const field = FILE_FIELDS.find((item) => item.key === key)!;
+    if (!file.name.toLowerCase().endsWith(field.extension)) {
+      setError(`${file.name} is not a ${field.extension.toUpperCase()} file.`);
       return;
     }
-    if (file.size > 25 * 1024 * 1024) {
-      setError(`${file.name} is larger than the 25 MB per-file limit.`);
+    if (file.size > field.maxBytes) {
+      setError(`${file.name} exceeds the ${field.maxBytes / (1024 * 1024)} MB limit.`);
       return;
     }
     setFiles((current) => ({ ...current, [key]: file }));
   };
 
   const analyze = async () => {
-    if (FILE_FIELDS.some(({ key }) => !files[key])) return;
+    if (REQUIRED_FILE_FIELDS.some(({ key }) => !files[key])) return;
     setBusy(true);
     setError('');
     setResult(null);
     const form = new FormData();
-    for (const { key } of FILE_FIELDS) form.append(key, files[key] as File);
+    for (const { key } of FILE_FIELDS) if (files[key]) form.append(key, files[key] as File);
     try {
       const response = await fetch(`${API_BASE_URL}/datasets/analyze`, { method: 'POST', body: form });
       const body = await response.json();
@@ -78,7 +91,7 @@ export function DatasetImportPanel({ onOpenDashboard }: { onOpenDashboard: () =>
     }
   };
 
-  const allSelected = FILE_FIELDS.every(({ key }) => files[key]);
+  const allSelected = REQUIRED_FILE_FIELDS.every(({ key }) => files[key]);
 
   return (
     <main className="flex-1 overflow-y-auto bg-app-canvas px-6 py-8">
@@ -89,8 +102,8 @@ export function DatasetImportPanel({ onOpenDashboard }: { onOpenDashboard: () =>
             <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-app-primary">Portfolio data</p>
             <h2 className="mt-1 font-heading text-2xl font-semibold text-app-ink">Import and analyze a dataset</h2>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-app-muted">
-              Upload the four related CSV files. AgriGuard validates their IDs and columns, trains and evaluates GraphSAGE,
-              derives inference traces, then loads the analyzed claims into the workspace.
+              Upload the four related CSV files. Optional reports and claim images can be attached to the same claim IDs
+              for NLP and computer-vision analysis. AgriGuard validates references before running the available pipeline.
             </p>
           </div>
         </div>
@@ -99,7 +112,7 @@ export function DatasetImportPanel({ onOpenDashboard }: { onOpenDashboard: () =>
           <div className="mb-4 flex items-center justify-between gap-3">
             <div>
               <h3 className="font-heading text-sm font-semibold text-app-ink">Dataset files</h3>
-              <p className="mt-1 text-xs text-app-muted">CSV only, up to 25 MB each. Claim labels are used for synthetic model training and evaluation.</p>
+              <p className="mt-1 text-xs text-app-muted">Core CSVs are required. Reports and image archives are optional and must reference uploaded claim IDs.</p>
             </div>
             <UploadCloud className="text-app-muted" size={18} />
           </div>
@@ -122,7 +135,7 @@ export function DatasetImportPanel({ onOpenDashboard }: { onOpenDashboard: () =>
                 <input
                   ref={(element) => { inputs.current[key] = element; }}
                   type="file"
-                  accept=".csv,text/csv"
+                  accept={FILE_FIELDS.find((field) => field.key === key)?.accept}
                   className="mt-3 block w-full text-[11px] text-app-muted file:mr-3 file:rounded-lg file:border-0 file:bg-app-panel file:px-3 file:py-1.5 file:text-[11px] file:font-medium file:text-app-ink hover:file:bg-app-primary-soft"
                   onChange={(event) => assignFile(key, event.target.files?.[0])}
                 />
@@ -132,7 +145,7 @@ export function DatasetImportPanel({ onOpenDashboard }: { onOpenDashboard: () =>
           </div>
 
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-app-line pt-4">
-            <p className="text-[11px] text-app-muted">Required claim columns: claim_id, farmer_id, assessor_id, zone_id, crop_type, claimed_damage_pct, claimed_payout_amount, is_fraud.</p>
+            <p className="text-[11px] text-app-muted">Required claim columns: claim_id, farmer_id, assessor_id, zone_id, crop_type, claimed_damage_pct, claimed_payout_amount, is_fraud. Optional reports use claim_id, report_text.</p>
             <button
               type="button"
               onClick={analyze}
@@ -173,6 +186,16 @@ export function DatasetImportPanel({ onOpenDashboard }: { onOpenDashboard: () =>
                 <Metric label="GraphSAGE test AUC" value={result.metrics.test.auc.toFixed(3)} />
                 {result.metrics.baseline && <Metric label="Tabular baseline F1" value={result.metrics.baseline.f1.toFixed(3)} />}
                 <Metric label="Test claims" value={result.metrics.test.claims.toLocaleString()} />
+              </div>
+            )}
+            {result.metrics?.multimodal && (
+              <div className="mt-4 grid gap-3 border-t border-app-line pt-4 sm:grid-cols-3">
+                <Metric label="NLP branch" value={result.metrics.multimodal.branches.nlp?.status || 'unavailable'} />
+                <Metric label="CV branch" value={result.metrics.multimodal.branches.cv?.status || 'unavailable'} />
+                <Metric label="Fusion" value={result.metrics.multimodal.fusion.status.replaceAll('_', ' ')} />
+                {result.metrics.multimodal.fusion.test && <Metric label="Fused test F1" value={result.metrics.multimodal.fusion.test.f1.toFixed(3)} />}
+                {result.metrics.multimodal.fusion.test?.auc !== null && result.metrics.multimodal.fusion.test?.auc !== undefined && <Metric label="Fused test AUC" value={result.metrics.multimodal.fusion.test.auc.toFixed(3)} />}
+                {result.metrics.multimodal.fusion.reason && <p className="sm:col-span-3 text-[10px] leading-4 text-app-muted">{result.metrics.multimodal.fusion.reason}</p>}
               </div>
             )}
             <p className="mt-4 text-[10px] text-app-muted">Metrics measure performance against the uploaded synthetic labels. Portfolio scores and proof traces were generated by this analysis run.</p>

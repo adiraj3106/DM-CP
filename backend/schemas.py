@@ -32,6 +32,9 @@ class ClaimSummary(BaseModel):
     claimed_payout_amount: float = Field(..., description="Claimed indemnity amount in INR")
     claim_date: str = Field(..., description="Date the loss was reported (YYYY-MM-DD)")
     risk_score: float = Field(..., ge=0.0, le=100.0, description="Generated model risk score from 0 to 100; not a calibrated probability")
+    gnn_risk_score: Optional[float] = Field(None, ge=0.0, le=100.0)
+    nlp_risk_score: Optional[float] = Field(None, ge=0.0, le=100.0)
+    cv_risk_score: Optional[float] = Field(None, ge=0.0, le=100.0)
     triage_tier: TriageTier = Field(..., description="Operational triage routing: 'approve', 'review', or 'investigate'")
     policy_number: str
     farmer_id: str

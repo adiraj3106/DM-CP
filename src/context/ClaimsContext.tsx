@@ -40,6 +40,9 @@ interface ApiClaimSummary {
   claimed_payout_amount: number;
   claim_date: string;
   risk_score: number;
+  gnn_risk_score?: number | null;
+  nlp_risk_score?: number | null;
+  cv_risk_score?: number | null;
   triage_tier: 'approve' | 'review' | 'investigate';
   policy_number: string; farmer_id: string; assessor_id: string; district: string; taluka: string; zone_id: string;
   peril_type: string; claimed_damage_pct: number; insured_acres: number; estimated_coverage: number;
@@ -80,6 +83,7 @@ interface ApiNetworkGraph {
 
 function mapApiSummaryToClaim(item: ApiClaimSummary): AgriGuardClaim {
   const composite = item.risk_score / 100.0;
+  const gnnScore = item.gnn_risk_score ?? item.risk_score;
   const tier: RiskTier =
     item.triage_tier === 'approve' ? 'safe' : (item.triage_tier as RiskTier);
 
@@ -113,18 +117,21 @@ function mapApiSummaryToClaim(item: ApiClaimSummary): AgriGuardClaim {
       tier,
       pillars: {
         gnn: {
-          raw: composite,
-          weightedContribution: composite,
-          fusionWeight: 1.0,
+          raw: gnnScore / 100.0,
         },
       },
     },
-    anomalies: item.risk_score >= 40 ? [
+    modelScores: {
+      gnn: item.gnn_risk_score ?? item.risk_score,
+      nlp: item.nlp_risk_score ?? null,
+      cv: item.cv_risk_score ?? null,
+    },
+    anomalies: gnnScore >= 40 ? [
       {
         pillar: 'gnn',
         severity: tier === 'investigate' ? 'critical' : tier === 'review' ? 'high' : 'low',
         title: 'GraphSAGE risk finding',
-        description: `Generated GraphSAGE score ${item.risk_score.toFixed(1)}/100 (${item.triage_tier}).`,
+        description: `GraphSAGE score ${gnnScore.toFixed(1)}/100; combined model score ${item.risk_score.toFixed(1)}/100 (${item.triage_tier}).`,
         sharedAssessorFlag: false,
         assessorClaimCountInCounty24Mo: 0,
         multiClaimProximityKm: 0,

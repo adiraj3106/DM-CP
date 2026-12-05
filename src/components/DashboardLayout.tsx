@@ -552,7 +552,7 @@ export function DashboardLayout() {
 
                           {/* Risk Index & Tier */}
                           <td className="py-3 px-4 text-center">
-                            <div className="flex items-center justify-center gap-1.5">
+                            <div className="flex flex-col items-center gap-1.5">
                               <span
                                 className={`inline-flex items-center rounded-lg px-2 py-1 text-[10px] leading-none font-semibold uppercase whitespace-nowrap ${
                                   claim.riskScore.tier === 'investigate'
@@ -563,6 +563,11 @@ export function DashboardLayout() {
                                 }`}
                               >
                                 {formatRiskPercent(claim.riskScore.composite)} ({claim.riskScore.tier})
+                              </span>
+                              <span className="text-[10px] font-mono text-app-muted whitespace-nowrap" title="Independent model scores: GraphSAGE, NLP report, and CV image">
+                                GNN {claim.modelScores?.gnn != null ? claim.modelScores.gnn.toFixed(0) : '—'}
+                                {' · '}NLP {claim.modelScores?.nlp != null ? claim.modelScores.nlp.toFixed(0) : '—'}
+                                {' · '}CV {claim.modelScores?.cv != null ? claim.modelScores.cv.toFixed(0) : '—'}
                               </span>
                             </div>
                           </td>
@@ -690,20 +695,42 @@ export function DashboardLayout() {
                     </h4>
 
                     <div className="grid grid-cols-2 gap-3">
-                      {/* GNN Score Card */}
+                      {/* Independent model score cards */}
                       <div className="rounded-2xl border border-app-line bg-app-panel p-4 text-center shadow-[0_4px_18px_rgba(24,40,28,0.035)]">
                         <div className="w-1 h-6 bg-app-safe rounded-full mx-auto mb-2"></div>
                         <span className="text-[10px] font-semibold text-app-safe uppercase block tracking-wider">
-                          Graph Risk Score
+                          GraphSAGE
                         </span>
                         <span className="font-mono text-xl font-bold text-app-ink mt-1 block">
-                          {formatRiskPercent(selectedClaim.riskScore.pillars.gnn.raw)}
+                          {selectedClaim.modelScores?.gnn != null ? `${selectedClaim.modelScores.gnn.toFixed(1)} / 100` : 'Unavailable'}
                         </span>
                         <div className="w-full bg-app-panel-soft h-1 rounded-full mt-3 overflow-hidden">
                           <div
                             className="bg-app-safe h-full rounded-full"
-                            style={{ width: `${selectedClaim.riskScore.pillars.gnn.raw * 100}%` }}
+                            style={{ width: `${selectedClaim.modelScores?.gnn ?? selectedClaim.riskScore.pillars.gnn.raw * 100}%` }}
                           ></div>
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl border border-app-line bg-app-panel p-4 text-center shadow-[0_4px_18px_rgba(24,40,28,0.035)]">
+                        <div className="w-1 h-6 bg-app-primary-fill rounded-full mx-auto mb-2"></div>
+                        <span className="text-[10px] font-semibold text-app-primary uppercase block tracking-wider">NLP Report</span>
+                        <span className="font-mono text-xl font-bold text-app-ink mt-1 block">
+                          {selectedClaim.modelScores?.nlp != null ? `${selectedClaim.modelScores.nlp.toFixed(1)} / 100` : 'Unavailable'}
+                        </span>
+                        <div className="w-full bg-app-panel-soft h-1 rounded-full mt-3 overflow-hidden">
+                          <div className="bg-app-primary-fill h-full rounded-full" style={{ width: `${selectedClaim.modelScores?.nlp ?? 0}%` }} />
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl border border-app-line bg-app-panel p-4 text-center shadow-[0_4px_18px_rgba(24,40,28,0.035)]">
+                        <div className="w-1 h-6 bg-app-review rounded-full mx-auto mb-2"></div>
+                        <span className="text-[10px] font-semibold text-app-review uppercase block tracking-wider">CV Image</span>
+                        <span className="font-mono text-xl font-bold text-app-ink mt-1 block">
+                          {selectedClaim.modelScores?.cv != null ? `${selectedClaim.modelScores.cv.toFixed(1)} / 100` : 'Unavailable'}
+                        </span>
+                        <div className="w-full bg-app-panel-soft h-1 rounded-full mt-3 overflow-hidden">
+                          <div className="bg-app-review h-full rounded-full" style={{ width: `${selectedClaim.modelScores?.cv ?? 0}%` }} />
                         </div>
                       </div>
 
@@ -723,6 +750,7 @@ export function DashboardLayout() {
                         </span>
                       </div>
                     </div>
+                    <p className="text-[10px] text-app-muted">GraphSAGE, NLP, and CV are independent 0–100 model scores. Missing modality inputs are shown as unavailable.</p>
                   </div>
 
                   <div className="px-6 py-5 space-y-3 border-b border-app-line">

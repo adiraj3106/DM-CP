@@ -8,3 +8,7 @@ fastapi
 uvicorn
 pydantic
 python-multipart
+sentence-transformers>=3.0,<6.0
+transformers>=4.41,<5.0
+huggingface-hub>=0.34,<2.0
+torchvision

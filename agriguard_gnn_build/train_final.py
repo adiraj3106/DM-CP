@@ -32,10 +32,10 @@ else:
     FOLDER = SCRIPT_DIR
 
 print(f"Loading CSV data from: {FOLDER}")
-claims = pd.read_csv(os.path.join(FOLDER, "claims.csv"))
-farmers = pd.read_csv(os.path.join(FOLDER, "farmers.csv"))
-assessors = pd.read_csv(os.path.join(FOLDER, "assessors.csv"))
-zones = pd.read_csv(os.path.join(FOLDER, "weather_zones.csv"))
+claims = pd.read_csv(os.path.join(FOLDER, "claims.csv"), dtype={"claim_id": str, "farmer_id": str, "assessor_id": str, "zone_id": str})
+farmers = pd.read_csv(os.path.join(FOLDER, "farmers.csv"), dtype={"farmer_id": str})
+assessors = pd.read_csv(os.path.join(FOLDER, "assessors.csv"), dtype={"assessor_id": str})
+zones = pd.read_csv(os.path.join(FOLDER, "weather_zones.csv"), dtype={"zone_id": str})
 
 print(f"Loaded: claims={len(claims)}, farmers={len(farmers)}, assessors={len(assessors)}, zones={len(zones)}")
 print(f"Fraud rate: {claims.is_fraud.mean():.3f}")
@@ -237,6 +237,14 @@ baseline_metrics = {
     "recall": float(recall_score(test_labels, baseline_pred, zero_division=0)),
 }
 
+# Optional text/image branches reuse the exact same persisted claim split.
+# With no modality files, final scores are exactly the GraphSAGE scores.
+from multimodal import run_multimodal_analysis
+gnn_probabilities = final_prob.copy()
+final_prob, multimodal_metrics, modality_score_rows = run_multimodal_analysis(
+    FOLDER, claims, split_labels, gnn_probabilities
+)
+
 print("\n" + "=" * 50)
 print(f"Best Validation Epoch: {best_epoch}")
 print(f"Validation F1: {best_f1:.4f} | Validation AUC: {best_auc:.4f}")
@@ -246,6 +254,8 @@ print("=" * 50)
 
 # Publish fresh portfolio scores from the selected trained checkpoint.
 score_rows = claims[["claim_id", "farmer_id", "assessor_id", "zone_id"]].copy()
+score_rows["gnn_risk_score"] = np.round(gnn_probabilities * 100.0, 1)
+score_rows = score_rows.merge(modality_score_rows, on="claim_id", how="left", validate="one_to_one")
 score_rows["risk_score"] = np.round(final_prob * 100.0, 1)
 score_rows["triage_tier"] = np.where(
     score_rows.risk_score >= 70.0, "investigate",
@@ -263,13 +273,14 @@ for row in score_rows.itertuples(index=False):
     ]
     elevated = int((peers.risk_score >= 70.0).sum())
     graph_notes.append(
-        f"GraphSAGE score {row.risk_score:.1f}/100. "
+        f"Combined model score {row.risk_score:.1f}/100. "
         f"{elevated} of {len(peers)} claims sharing a farmer, assessor, or zone "
         "also scored at least 70."
     )
 score_rows["graph_note"] = graph_notes
 score_path = os.path.join(FOLDER, "claim_scores.csv")
-score_rows[["claim_id", "risk_score", "triage_tier", "graph_note", "split"]].to_csv(score_path, index=False)
+score_rows[["claim_id", "risk_score", "triage_tier", "graph_note", "split",
+            "gnn_risk_score", "nlp_risk_score", "cv_risk_score", "multimodal_risk_score"]].to_csv(score_path, index=False)
 print(f"Generated {len(score_rows)} claim scores: {score_path}")
 
 # 9. Save Artifacts into models/
@@ -317,6 +328,7 @@ metrics_payload = {
     "validation": {"f1": float(best_f1), "auc": float(best_auc)},
     "test": test_metrics,
     "baseline": baseline_metrics,
+    "multimodal": multimodal_metrics,
     "generated_at": datetime.now(timezone.utc).isoformat(),
 }
 with open(os.path.join(FOLDER, "pipeline_metrics.json"), "w", encoding="utf-8") as f:

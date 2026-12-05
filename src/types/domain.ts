@@ -137,10 +137,10 @@ export interface ClaimMetadata {
 export interface RiskPillarScore {
   /** Raw score from 0.0 to 1.0 produced by the pillar model */
   raw: number;
-  /** Normalized weighted contribution to composite score (0.0–1.0) */
-  weightedContribution: number;
-  /** Weight applied to this pillar in the fusion model (sums to 1.0 across pillars) */
-  fusionWeight: number;
+  /** Normalized weighted contribution to composite score, when supplied by the model. */
+  weightedContribution?: number;
+  /** Weight applied by a model with an explicit linear fusion weight. */
+  fusionWeight?: number;
 }
 
 export interface RiskScore {
@@ -190,6 +190,8 @@ export type AnomalyFinding = GnnAnomaly;
 export interface AgriGuardClaim {
   metadata: ClaimMetadata;
   riskScore: RiskScore;
+  /** Raw model scores (0–100); null means that claim has no input for that modality. */
+  modelScores?: { gnn: number; nlp: number | null; cv: number | null };
   anomalies: AnomalyFinding[];
   /** Sequential logical deduction steps from the symbolic inference engine */
   proofTrace: string[];

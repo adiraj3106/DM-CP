@@ -176,8 +176,8 @@ def run_symbolic_inference(claims_path: str, scores_path: str, output_csv_path: 
     """
     print(f"Reading claims from: {claims_path}")
     print(f"Reading claim scores from: {scores_path}")
-    claims_df = pd.read_csv(claims_path)
-    scores_df = pd.read_csv(scores_path)
+    claims_df = pd.read_csv(claims_path, dtype={"claim_id": str, "farmer_id": str, "assessor_id": str})
+    scores_df = pd.read_csv(scores_path, dtype={"claim_id": str})
 
     required = {"claim_id", "risk_score", "triage_tier"}
     missing = required.difference(scores_df.columns)
